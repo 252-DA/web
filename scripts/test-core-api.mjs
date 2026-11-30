@@ -234,6 +234,8 @@ try {
     ["forkVideoAsset", [{ assetId: "va1", targetCourseId: "c2" }, claims], "POST", "/api/video-assets/va1/fork", {}, { targetCourseId: "c2" }],
     ["checkVideoAssetHash", ["sha256", claims], "POST", "/api/video-assets/check-hash", {}, { fileHash: "sha256" }],
     ["attachVideoAssetToMicroContent", [{ microContentId: "mc1", assetId: null }, claims], "POST", "/api/video-assets/attach", {}, { microContentId: "mc1", assetId: null }],
+    ["recommendVideoAssets", [{ microContentId: "mc1", limit: 5 }, claims], "GET", "/api/video-assets/recommendations", { microContentId: "mc1", limit: "5" }, undefined],
+    ["attachYoutubeVideo", [{ microContentId: "mc1", youtubeUrl: "https://youtu.be/abcdefghijk" }, claims], "POST", "/api/video-assets/youtube-attach", {}, { microContentId: "mc1", youtubeUrl: "https://youtu.be/abcdefghijk" }],
     ["listQuestionBanks", [{ courseId: "c1" }, claims], "GET", "/api/question-banks", { courseId: "c1" }, undefined],
     ["createQuestionBank", [{ courseId: "c1", title: "Bank 1", visibility: "COURSE" }, claims], "POST", "/api/question-banks", {}, { courseId: "c1", title: "Bank 1", visibility: "COURSE" }],
     ["updateQuestionBank", [{ bankId: "b1", title: "Bank 2" }, claims], "PATCH", "/api/question-banks/b1", {}, { title: "Bank 2" }],
