@@ -6,11 +6,11 @@
 const TASK_LABELS: Record<string, { title: string; detail: string }> = {
   quiz_generation: {
     title: "Viết nội dung",
-    detail: "Sinh câu hỏi và thẻ bài học, viết lại câu bị bước kiểm chứng loại.",
+    detail: "Sinh câu hỏi và thẻ bài học, kể cả lần sinh bù khi thiếu câu.",
   },
   quiz_verification: {
     title: "Kiểm chứng & chấm tự luận",
-    detail: "Đối chiếu câu hỏi/thẻ với tài liệu nguồn, chấm tự luận ngắn và bài luận nộp file. Nên khác model viết nội dung.",
+    detail: "Tự giải rồi chấm câu hỏi (hai lượt), đối chiếu thẻ với tài liệu nguồn, chấm tự luận ngắn và bài luận nộp file. Nên khác model viết và model sửa nội dung.",
   },
   enrichment: {
     title: "Làm giàu tài liệu",

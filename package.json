@@ -9,7 +9,8 @@
     "start": "next start",
     "lint": "eslint",
     "test:core-api": "node scripts/test-core-api.mjs",
-    "test:lti": "node scripts/test-lti-deep-link.mjs && node scripts/test-lti-roles.mjs"
+    "test:lti": "node scripts/test-lti-deep-link.mjs && node scripts/test-lti-roles.mjs",
+    "test:review": "node scripts/test-quiz-verification.mjs"
   },
   "dependencies": {
     "ioredis": "^5.10.1",

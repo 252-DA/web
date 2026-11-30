@@ -4,9 +4,11 @@ import { claimsFromSession, coreApi } from "@/lib/core-api";
 import { formatOriginAndModel, type QuestionBankSummary } from "@/lib/question-bank";
 import { bloomLabel, type ContentGenerationRequest, type LearningOutcomeOption } from "@/lib/quiz";
 import { hasValidAnswer, questionTypeLabel } from "@/lib/question-types";
+import { needsAttention, readVerification } from "@/lib/quiz-verification";
 import { AnswerReview } from "@/components/answer-review";
 import { readManageSession } from "@/lib/session";
 import { QuizGenerationPanel } from "./components/quiz-generation-panel";
+import { VerificationBadge, VerificationPanel } from "./components/verification-panel";
 
 interface Props {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
@@ -42,6 +44,8 @@ type QuizDraft = {
   lessons?: LessonRef | null;
   learning_outcomes?: LearningOutcomeRef | null;
   question_banks?: { bank_id: string; title: string } | null;
+  verification_status?: string | null;
+  verification_evidence?: unknown;
 };
 type Drafts = { cards: CardDraft[]; quizItems: QuizDraft[] };
 
@@ -120,7 +124,20 @@ export default async function ReviewPage({ searchParams }: Props) {
       .catch(() => []),
     coreApi.listEssaysForReview<EssayForReview[]>(session.courseId, claims).catch(() => []),
   ]);
-  drafts = draftsResult;
+  // Lọc "chỉ câu cần chú ý": cảnh báo, bị gắn cờ, chưa kết luận, model tự chấm câu mình viết.
+  const attentionOnly = first(sp.attention) === "1";
+  drafts = attentionOnly
+    ? {
+        cards: [],
+        quizItems: draftsResult.quizItems.filter((quiz) =>
+          needsAttention(readVerification(quiz.verification_status, quiz.verification_evidence)),
+        ),
+      }
+    : draftsResult;
+  const attentionCount = draftsResult.quizItems.filter((quiz) =>
+    needsAttention(readVerification(quiz.verification_status, quiz.verification_evidence)),
+  ).length;
+  const bankQuery = selectedBankId ? `bankId=${encodeURIComponent(selectedBankId)}&` : "";
   const learningOutcomes: LearningOutcomeOption[] = rawLearningOutcomes.map((lo) => ({
     lo_id: lo.lo_id,
     code: lo.code,
@@ -189,7 +206,19 @@ export default async function ReviewPage({ searchParams }: Props) {
             <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Review inbox</p>
             <h2 className="mt-1 text-xl font-semibold">Quiz và cards theo lesson</h2>
           </div>
-          <p className="text-sm text-slate-500">{drafts.quizItems.length} quiz · {drafts.cards.length} cards</p>
+          <div className="flex flex-wrap items-center gap-3 text-sm text-slate-500">
+            <span>{drafts.quizItems.length} quiz · {drafts.cards.length} cards</span>
+            <a
+              href={withSid(`/manage/review?${bankQuery}${attentionOnly ? "" : "attention=1"}`, sid)}
+              className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                attentionOnly
+                  ? "border-amber-600 bg-amber-600 text-white"
+                  : "border-amber-300 bg-amber-50 text-amber-800 hover:border-amber-500"
+              }`}
+            >
+              {attentionOnly ? "Đang lọc: câu cần chú ý · bỏ lọc" : `Chỉ câu cần chú ý (${attentionCount})`}
+            </a>
+          </div>
         </div>
 
         {editableBanks.length > 0 && (
@@ -341,6 +370,7 @@ export default async function ReviewPage({ searchParams }: Props) {
 function QuizDraftArticle({ quiz, quizIndex, sid }: { quiz: QuizDraft; quizIndex: number; sid?: string }) {
   const correctFound = hasValidAnswer(quiz);
   const meta = statusMeta(quiz.status);
+  const verification = readVerification(quiz.verification_status, quiz.verification_evidence);
   return (
     <article className="p-5">
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -357,6 +387,7 @@ function QuizDraftArticle({ quiz, quizIndex, sid }: { quiz: QuizDraft; quizIndex
           {questionTypeLabel(quiz.type)}
         </span>
         <span className={`rounded-full border px-2 py-0.5 font-semibold ${meta.className}`}>{meta.label}</span>
+        <VerificationBadge view={verification} />
       </div>
 
       <h4 className="mt-3 text-base font-semibold leading-7 text-slate-950">{quiz.question}</h4>
@@ -380,6 +411,8 @@ function QuizDraftArticle({ quiz, quizIndex, sid }: { quiz: QuizDraft; quizIndex
           <p className="mt-1">{quiz.source_chunk_ids?.length || 0} nguồn tham chiếu</p>
         </div>
       </div>
+
+      <VerificationPanel view={verification} />
 
       <div className="mt-4 flex flex-wrap items-start gap-2">
         {quiz.status === "APPROVED" ? (
