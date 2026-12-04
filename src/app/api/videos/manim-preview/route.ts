@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readSessionFromRequest, isValidOrigin } from "@/lib/route-session";
+import { isValidOrigin } from "@/lib/route-session";
+import { readManageSession } from "@/lib/session";
 
 export async function POST(request: NextRequest) {
-  const activeSession = await readSessionFromRequest(request);
-  if (!activeSession) {
+  const manage = await readManageSession(request.nextUrl.searchParams.get("sid"));
+  if (manage.status === "expired") {
     return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn." }, { status: 401 });
+  }
+  if (manage.status === "forbidden") {
+    return NextResponse.json(
+      { error: "Chỉ giảng viên, trợ giảng hoặc quản trị viên mới có quyền xem trước cảnh Manim." },
+      { status: 403 },
+    );
   }
 
   if (!isValidOrigin(request)) {
@@ -17,6 +24,7 @@ export async function POST(request: NextRequest) {
       process.env.MICRO_CONTENT_WORKER_URL || "http://micro-content-video-worker:8086";
 
     const payload = JSON.stringify({
+      course_id: manage.active.session.courseId,
       visual_mode: body.visual_mode || "MANIM_TEMPLATE",
       title: body.title || "",
       bullets: Array.isArray(body.bullets) ? body.bullets : [],

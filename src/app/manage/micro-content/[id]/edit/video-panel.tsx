@@ -313,9 +313,14 @@ export function VideoPanel({ microContent, sid }: Props) {
     });
   };
 
-  const handlePreviewManimScene = async (idx: number, scene: Scene) => {
+  const handlePreviewManimScene = async (
+    idx: number,
+    scene: Scene,
+    options?: { forceRegenerate?: boolean },
+  ) => {
     const visualMode = scene.visual_mode || "SLIDE_STATIC";
     if (visualMode === "SLIDE_STATIC") return;
+    const forceRegenerate = Boolean(options?.forceRegenerate);
 
     const draftText = arrayDrafts[idx];
     const parsedDraft = typeof draftText === "string" ? parseArrayText(draftText) : null;
@@ -349,8 +354,9 @@ export function VideoPanel({ microContent, sid }: Props) {
           narration: scene.narration || "",
           manim_template: scene.manim_template || "insertion_sort",
           manim_params: effectiveParams,
-          manim_source_code: scene.manim_source_code || undefined,
+          manim_source_code: forceRegenerate ? undefined : scene.manim_source_code || undefined,
           target_duration_seconds: 22,
+          no_cache: forceRegenerate,
         }),
       });
 
@@ -398,6 +404,11 @@ export function VideoPanel({ microContent, sid }: Props) {
           cached: Boolean(data.cached),
         },
       }));
+
+      // Khóa đúng mã nguồn Manim AI đã xem trước vào cảnh để khi dựng video render đúng bản này ở 720p25
+      if (visualMode === "MANIM_AUTO" && typeof data.source_code === "string" && data.source_code.trim()) {
+        updateScene(idx, { manim_source_code: data.source_code });
+      }
     } catch (err) {
       setManimPreviews((prev) => ({
         ...prev,
@@ -1615,9 +1626,26 @@ export function VideoPanel({ microContent, sid }: Props) {
                         </div>
 
                         {scene.visual_mode === "MANIM_AUTO" && (
-                          <p className="text-[11px] text-indigo-700">
-                            AI (Coder ↔ Error Fixer, tối đa 3 vòng) sẽ tự động lập trình hoạt họa Manim khớp với lời giảng của cảnh này. Bạn có thể bấm <strong>Xem trước cảnh Manim</strong> để kiểm tra trước khi dựng cả bài học.
-                          </p>
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] text-indigo-700">
+                              AI (Coder ↔ Error Fixer, tối đa 3 vòng) sẽ tự động lập trình hoạt họa Manim khớp với lời giảng của cảnh này. Bạn có thể bấm <strong>Xem trước cảnh Manim</strong> để kiểm tra trước khi dựng cả bài học.
+                            </p>
+                            {scene.manim_source_code && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                                <span>
+                                  ✓ Đã khóa mã nguồn từ bản xem trước — khi dựng video sẽ render đúng hoạt họa này ở 720p25.
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(manimPreviews[idx]?.loading)}
+                                  onClick={() => handlePreviewManimScene(idx, scene, { forceRegenerate: true })}
+                                  className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                                >
+                                  ↻ Sinh lại bản AI mới
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
 
                         {scene.visual_mode === "MANIM_TEMPLATE" && (

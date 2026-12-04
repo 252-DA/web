@@ -16,6 +16,10 @@ const TASK_LABELS: Record<string, { title: string; detail: string }> = {
     title: "Làm giàu tài liệu",
     detail: "Trích khái niệm, sinh thẻ và câu hỏi tự động sau khi tài liệu được xử lý.",
   },
+  manim_codegen: {
+    title: "Sinh hoạt họa Manim AI",
+    detail: "Sinh mã Python Manim minh họa cảnh bài giảng trong chế độ MANIM_AUTO.",
+  },
 };
 
 export function modelTaskLabel(task: string) {
