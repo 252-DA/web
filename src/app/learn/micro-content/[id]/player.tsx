@@ -2,12 +2,20 @@
 
 import { type MouseEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 
+export interface SceneCheckpoint {
+  question: string;
+  options: string[];
+  correct_index: number;
+  explanation?: string;
+}
+
 export interface SceneTimelineItem {
   scene_index: number;
   title: string;
   start_ms: number;
   end_ms: number;
   duration_ms?: number;
+  checkpoint?: SceneCheckpoint;
 }
 
 interface Props {
@@ -135,6 +143,12 @@ export function MicroContentPlayer({
   const [currentMs, setCurrentMs] = useState(0);
   const [showTranscript, setShowTranscript] = useState(false);
   const [ytApiFallback, setYtApiFallback] = useState(false);
+  const [activeCheckpoint, setActiveCheckpoint] = useState<SceneTimelineItem | null>(null);
+  const [answeredCheckpoints, setAnsweredCheckpoints] = useState<
+    Record<number, { selectedIndex: number; isCorrect: boolean }>
+  >({});
+  const [savingCheckpoint, setSavingCheckpoint] = useState(false);
+  const dismissedCheckpointsRef = useRef<Set<number>>(new Set());
 
   const isYoutube = videoSource === "YOUTUBE" && Boolean(youtubeVideoId);
 
@@ -155,6 +169,26 @@ export function MicroContentPlayer({
         );
         if (res.ok) {
           const data = await res.json();
+          if (Array.isArray(data.checkpointResponses) && data.checkpointResponses.length > 0) {
+            setAnsweredCheckpoints((prev) => {
+              const next = { ...prev };
+              for (const row of data.checkpointResponses) {
+                if (
+                  row &&
+                  typeof row.scene_index === "number" &&
+                  typeof row.selected_index === "number" &&
+                  typeof row.is_correct === "boolean" &&
+                  next[row.scene_index] === undefined
+                ) {
+                  next[row.scene_index] = {
+                    selectedIndex: row.selected_index,
+                    isCorrect: row.is_correct,
+                  };
+                }
+              }
+              return next;
+            });
+          }
           if (onProgressUpdateRef.current) {
             onProgressUpdateRef.current({
               watchedPercent: data.watchedPercent,
@@ -312,7 +346,13 @@ export function MicroContentPlayer({
     isSeekingRef.current = false;
     const video = videoRef.current;
     if (video) {
-      lastFramePosMsRef.current = Math.round(video.currentTime * 1000);
+      const posMs = Math.round(video.currentTime * 1000);
+      lastFramePosMsRef.current = posMs;
+      for (const sc of sceneTimeline) {
+        if (sc.checkpoint && posMs < sc.end_ms - 1500) {
+          dismissedCheckpointsRef.current.delete(sc.scene_index);
+        }
+      }
     }
   };
 
@@ -324,11 +364,68 @@ export function MicroContentPlayer({
     setCurrentMs(positionMs);
     accumulateFrameDelta(positionMs);
 
+    // Dừng đúng điểm kết thúc cảnh có checkpoint để người học dự đoán trước khi xem tiếp
+    if (!isSeekingRef.current && !activeCheckpoint) {
+      const hit = sceneTimeline.find(
+        (sc) =>
+          sc.checkpoint &&
+          !dismissedCheckpointsRef.current.has(sc.scene_index) &&
+          positionMs >= Math.max(400, sc.end_ms - 350) &&
+          positionMs <= sc.end_ms + 900,
+      );
+      if (hit) {
+        video.pause();
+        flushPlayedProgress(positionMs, Date.now());
+        setActiveCheckpoint(hit);
+        return;
+      }
+    }
+
     const now = Date.now();
     // Gửi heartbeat mỗi ~10 giây chỉ khi video thực sự đang phát
     if (now - lastHeartbeatRef.current >= 10000) {
       flushPlayedProgress(positionMs, now);
     }
+  };
+
+  const handleSelectCheckpointOption = async (scene: SceneTimelineItem, optIdx: number) => {
+    if (!scene.checkpoint) return;
+    const isCorrect = optIdx === scene.checkpoint.correct_index;
+    setAnsweredCheckpoints((prev) => ({
+      ...prev,
+      [scene.scene_index]: { selectedIndex: optIdx, isCorrect },
+    }));
+    setSavingCheckpoint(true);
+    try {
+      await fetch(`/api/micro-content/${microContentId}/checkpoint?sid=${encodeURIComponent(sid)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sceneIndex: scene.scene_index,
+          selectedIndex: optIdx,
+          isCorrect,
+        }),
+      });
+    } catch {
+      // Không chặn trải nghiệm xem tiếp nếu lỗi mạng thoáng qua
+    } finally {
+      setSavingCheckpoint(false);
+    }
+  };
+
+  const handleResumeAfterCheckpoint = (scene: SceneTimelineItem) => {
+    dismissedCheckpointsRef.current.add(scene.scene_index);
+    setActiveCheckpoint(null);
+    const video = videoRef.current;
+    if (!video) return;
+    const targetSec = Math.min(
+      Math.max(0, (scene.end_ms + 180) / 1000),
+      Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0, video.duration - 0.1) : (scene.end_ms + 180) / 1000,
+    );
+    if (video.currentTime * 1000 < scene.end_ms) {
+      video.currentTime = targetSec;
+    }
+    void video.play().catch(() => undefined);
   };
 
   const handlePauseOrEnd = () => {
@@ -364,7 +461,7 @@ export function MicroContentPlayer({
 
   return (
     <div className="space-y-3">
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-black shadow-lg aspect-video">
+      <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-black shadow-lg aspect-video">
         {isYoutube ? (
           ytApiFallback && youtubeEmbedUrl ? (
             <iframe
@@ -406,6 +503,98 @@ export function MicroContentPlayer({
               Trình duyệt của bạn không hỗ trợ phát trực tiếp video này.
             </p>
           </video>
+        )}
+
+        {activeCheckpoint && activeCheckpoint.checkpoint && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-lg rounded-2xl border border-amber-300 bg-[#fffdf9] p-5 text-slate-900 shadow-2xl space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 border border-amber-300 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                  💡 Dừng lại dự đoán trước khi xem tiếp (không tính điểm)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResumeAfterCheckpoint(activeCheckpoint)}
+                  className="text-xs text-slate-500 hover:text-slate-700"
+                >
+                  Bỏ qua
+                </button>
+              </div>
+
+              <p className="text-sm sm:text-base font-semibold text-slate-900 leading-snug">
+                {activeCheckpoint.checkpoint.question}
+              </p>
+
+              <div className="grid grid-cols-1 gap-2">
+                {activeCheckpoint.checkpoint.options.map((opt, optIdx) => {
+                  const answered = answeredCheckpoints[activeCheckpoint.scene_index];
+                  const isPicked = answered?.selectedIndex === optIdx;
+                  const isRightOpt = optIdx === activeCheckpoint.checkpoint!.correct_index;
+
+                  let btnClass =
+                    "border-slate-200 bg-white hover:border-amber-400 hover:bg-amber-50 text-slate-800";
+                  if (answered) {
+                    if (isRightOpt) {
+                      btnClass = "border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold";
+                    } else if (isPicked && !answered.isCorrect) {
+                      btnClass = "border-rose-400 bg-rose-50 text-rose-900";
+                    } else {
+                      btnClass = "border-slate-200 bg-slate-50 text-slate-400";
+                    }
+                  }
+
+                  return (
+                    <button
+                      key={optIdx}
+                      type="button"
+                      disabled={savingCheckpoint}
+                      onClick={() => void handleSelectCheckpointOption(activeCheckpoint, optIdx)}
+                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs sm:text-sm transition ${btnClass}`}
+                    >
+                      <span>
+                        <strong className="mr-2 font-mono">
+                          {String.fromCharCode(65 + optIdx)}.
+                        </strong>
+                        {opt}
+                      </span>
+                      {answered && isRightOpt && <span className="text-emerald-700">✓</span>}
+                      {answered && isPicked && !answered.isCorrect && (
+                        <span className="text-rose-600">✗</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {answeredCheckpoints[activeCheckpoint.scene_index] && (
+                <div className="space-y-3 pt-1">
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                      answeredCheckpoints[activeCheckpoint.scene_index].isCorrect
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : "border-amber-200 bg-amber-50 text-amber-950"
+                    }`}
+                  >
+                    <p className="font-semibold">
+                      {answeredCheckpoints[activeCheckpoint.scene_index].isCorrect
+                        ? "Chính xác! Hãy xem tiếp hoạt họa để đối chiếu từng bước."
+                        : "Chưa đúng hẳn — bấm xem tiếp để thấy cách thuật toán xử lý nhé."}
+                    </p>
+                    {activeCheckpoint.checkpoint.explanation && (
+                      <p className="mt-1">{activeCheckpoint.checkpoint.explanation}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleResumeAfterCheckpoint(activeCheckpoint)}
+                    className="w-full rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 transition shadow"
+                  >
+                    ▶ Xem tiếp lời giải
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </div>
 
@@ -478,6 +667,11 @@ export function MicroContentPlayer({
                     <span className="font-mono text-[11px] text-slate-500 mr-1.5">
                       {formatTimestamp(scene.start_ms)}
                     </span>
+                    {scene.checkpoint && (
+                      <span className="mr-1" title="Cảnh có điểm dừng dự đoán">
+                        {answeredCheckpoints[scene.scene_index] ? "✓💡" : "💡"}
+                      </span>
+                    )}
                     {scene.title}
                   </button>
                 );

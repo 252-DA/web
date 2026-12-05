@@ -100,22 +100,45 @@ interface ManimPreviewState {
   errorCategory?: string;
 }
 
+interface SceneCheckpoint {
+  question: string;
+  options: string[];
+  correct_index: number;
+  explanation?: string;
+}
+
 interface Scene {
   title: string;
   bullets: string[];
   narration: string;
   voice?: string;
+  tts_rate?: string;
   slide_page?: number;
   source_pages?: number[];
   check?: SceneCheck;
+  checkpoint?: SceneCheckpoint;
   visual_mode?: SceneVisualMode;
   manim_template?: string;
-  manim_params?: { array?: number[]; title?: string; pace?: number };
+  manim_params?: {
+    array?: number[];
+    title?: string;
+    pace?: number;
+    theme?: "warm" | "dark";
+    fast_forward?: boolean;
+    sync_steps?: boolean;
+  };
   manim_source_code?: string;
   manim_attempts?: number;
   manim_error?: string | null;
   fallback_used?: boolean;
 }
+
+const TTS_RATE_OPTIONS = [
+  { value: "+0%", label: "Chuẩn (+0%)" },
+  { value: "-8%", label: "Chậm nhấn ý (-8%)" },
+  { value: "-15%", label: "Rất chậm (-15%)" },
+  { value: "+8%", label: "Nhanh gọn (+8%)" },
+];
 
 interface Script {
   language?: string;
@@ -154,7 +177,19 @@ interface Props {
     scriptStatus?: string;
     scriptError?: string | null;
     hasSubtitles?: boolean;
-    sceneTimeline?: Array<{ scene_index: number; title: string; start_ms: number; end_ms: number }>;
+    sceneTimeline?: Array<{
+      scene_index: number;
+      title: string;
+      start_ms: number;
+      end_ms: number;
+      checkpoint?: SceneCheckpoint;
+    }>;
+    checkpointStats?: Array<{
+      sceneIndex: number;
+      totalResponses: number;
+      correctCount: number;
+      correctRate: number;
+    }>;
   };
   sid: string;
 }
@@ -210,11 +245,28 @@ export function VideoPanel({ microContent, sid }: Props) {
   const [arrayDrafts, setArrayDrafts] = useState<Record<number, string>>({});
   const manimPreviewUrlsRef = useRef<Record<number, string>>({});
 
+  type PreviewTimelineItem = {
+    scene_index: number;
+    title: string;
+    start_ms: number;
+    end_ms: number;
+    checkpoint?: SceneCheckpoint;
+  };
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewDismissedRef = useRef<Set<number>>(new Set());
+  const previewSeekingRef = useRef(false);
+  const [previewCheckpoint, setPreviewCheckpoint] = useState<PreviewTimelineItem | null>(null);
+  const [previewSelectedOpt, setPreviewSelectedOpt] = useState<number | null>(null);
+
   const [generatingScript, setGeneratingScript] = useState(
     microContent.scriptStatus === "GENERATING",
   );
   const [savingScript, setSavingScript] = useState(false);
   const [renderingVideo, setRenderingVideo] = useState(false);
+  const [suggestingAllCheckpoints, setSuggestingAllCheckpoints] = useState(false);
+  const [suggestingSceneCheckpoint, setSuggestingSceneCheckpoint] = useState<
+    Record<number, boolean>
+  >({});
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
 
   // PDF to Script states
@@ -325,6 +377,9 @@ export function VideoPanel({ microContent, sid }: Props) {
     const draftText = arrayDrafts[idx];
     const parsedDraft = typeof draftText === "string" ? parseArrayText(draftText) : null;
     const effectiveParams = {
+      theme: "warm" as const,
+      fast_forward: true,
+      sync_steps: true,
       ...(scene.manim_params || {}),
       ...(parsedDraft ? { array: parsedDraft } : {}),
       pace: scene.manim_params?.pace ?? 1.0,
@@ -743,6 +798,105 @@ export function VideoPanel({ microContent, sid }: Props) {
     }
   };
 
+  const sceneWithDraftParams = (idx: number, s: Scene): Scene => {
+    const draftText = arrayDrafts[idx];
+    const parsedDraft = typeof draftText === "string" ? parseArrayText(draftText) : null;
+    if (!parsedDraft) return s;
+    return {
+      ...s,
+      manim_params: {
+        ...(s.manim_params || {}),
+        array: parsedDraft,
+      },
+    };
+  };
+
+  const handleSuggestAllCheckpoints = async () => {
+    if (!script || !script.scenes || script.scenes.length < 2) {
+      setError("Kịch bản cần ít nhất 2 cảnh để gợi ý điểm dừng dự đoán.");
+      return;
+    }
+    setSuggestingAllCheckpoints(true);
+    setError(null);
+    setSaveSuccessMessage(null);
+    try {
+      const preparedScenes = script.scenes.map((s, idx) => sceneWithDraftParams(idx, s));
+      const res = await fetch(`/api/videos/suggest-checkpoint?sid=${encodeURIComponent(sid)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "script",
+          topic: microContent.title,
+          max_checkpoints: 2,
+          scenes: preparedScenes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Không thể gợi ý điểm dừng dự đoán.");
+      }
+      const list = Array.isArray(data.checkpoints)
+        ? (data.checkpoints as Array<{ scene_index: number; checkpoint: SceneCheckpoint }>)
+        : [];
+      if (list.length === 0) {
+        setSaveSuccessMessage("AI chưa chọn được cảnh phù hợp; bạn có thể bật thủ công hoặc bấm gợi ý ở từng cảnh.");
+        return;
+      }
+      setScript((prev) => {
+        if (!prev) return prev;
+        const nextScenes = [...prev.scenes];
+        for (const item of list) {
+          if (item.scene_index >= 0 && item.scene_index < nextScenes.length && item.checkpoint) {
+            nextScenes[item.scene_index] = {
+              ...nextScenes[item.scene_index],
+              checkpoint: item.checkpoint,
+            };
+          }
+        }
+        return { ...prev, scenes: nextScenes };
+      });
+      setSaveSuccessMessage(
+        `Đã gợi ý ${list.length} điểm dừng dự đoán ở cảnh ${list.map((c) => c.scene_index + 1).join(", ")}. ` +
+          (microContent.videoStatus === "READY"
+            ? 'Hãy kiểm tra nhanh và bấm "Lưu kịch bản" (không cần render lại MP4).'
+            : 'Hãy kiểm tra nhanh và bấm "Lưu kịch bản".'),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Đã có lỗi khi gợi ý điểm dừng dự đoán.");
+    } finally {
+      setSuggestingAllCheckpoints(false);
+    }
+  };
+
+  const handleSuggestSceneCheckpoint = async (idx: number) => {
+    if (!script || !script.scenes[idx]) return;
+    setSuggestingSceneCheckpoint((prev) => ({ ...prev, [idx]: true }));
+    setError(null);
+    setSaveSuccessMessage(null);
+    try {
+      const prepared = sceneWithDraftParams(idx, script.scenes[idx]);
+      const res = await fetch(`/api/videos/suggest-checkpoint?sid=${encodeURIComponent(sid)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "scene",
+          topic: microContent.title,
+          scene_index: idx,
+          scene: prepared,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.checkpoint) {
+        throw new Error(data.error || "Không thể gợi ý điểm dừng cho cảnh này.");
+      }
+      updateScene(idx, { checkpoint: data.checkpoint as SceneCheckpoint });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Đã có lỗi khi gợi ý điểm dừng cho cảnh này.");
+    } finally {
+      setSuggestingSceneCheckpoint((prev) => ({ ...prev, [idx]: false }));
+    }
+  };
+
   const handleRequestRender = async () => {
     setRenderingVideo(true);
     setError(null);
@@ -818,13 +972,98 @@ export function VideoPanel({ microContent, sid }: Props) {
   const flaggedCount =
     script?.scenes?.filter((s) => s.check?.status === "FLAGGED").length ?? 0;
 
+  const previewTimeline: PreviewTimelineItem[] = (microContent.sceneTimeline ?? [])
+    .map((sc) => {
+      const liveCp = script?.scenes?.[sc.scene_index]?.checkpoint;
+      return {
+        ...sc,
+        checkpoint: liveCp ?? sc.checkpoint,
+      };
+    })
+    .sort((a, b) => a.start_ms - b.start_ms);
+  const checkpointScenes = previewTimeline.filter((sc) => Boolean(sc.checkpoint));
+
+  const handlePreviewSeeking = () => {
+    previewSeekingRef.current = true;
+  };
+
+  const handlePreviewSeeked = () => {
+    previewSeekingRef.current = false;
+    const video = previewVideoRef.current;
+    if (!video) return;
+    const posMs = Math.round(video.currentTime * 1000);
+    for (const sc of previewTimeline) {
+      if (sc.checkpoint && posMs < sc.end_ms - 1500) {
+        previewDismissedRef.current.delete(sc.scene_index);
+      }
+    }
+  };
+
+  const handlePreviewTimeUpdate = () => {
+    const video = previewVideoRef.current;
+    if (!video || video.paused || video.ended || previewSeekingRef.current || previewCheckpoint) {
+      return;
+    }
+    const posMs = Math.round(video.currentTime * 1000);
+    const hit = previewTimeline.find(
+      (sc) =>
+        sc.checkpoint &&
+        !previewDismissedRef.current.has(sc.scene_index) &&
+        posMs >= Math.max(400, sc.end_ms - 350) &&
+        posMs <= sc.end_ms + 900,
+    );
+    if (hit) {
+      video.pause();
+      setPreviewSelectedOpt(null);
+      setPreviewCheckpoint(hit);
+    }
+  };
+
+  const handleQuickTestCheckpoint = (sc: PreviewTimelineItem) => {
+    const video = previewVideoRef.current;
+    if (!video) return;
+    previewDismissedRef.current.delete(sc.scene_index);
+    setPreviewCheckpoint(null);
+    setPreviewSelectedOpt(null);
+    video.currentTime = Math.max(0, (sc.end_ms - 2000) / 1000);
+    void video.play().catch(() => undefined);
+  };
+
+  const handleResumePreviewCheckpoint = (sc: PreviewTimelineItem) => {
+    previewDismissedRef.current.add(sc.scene_index);
+    setPreviewCheckpoint(null);
+    setPreviewSelectedOpt(null);
+    const video = previewVideoRef.current;
+    if (!video) return;
+    if (video.currentTime * 1000 < sc.end_ms) {
+      const targetSec = Math.min(
+        Math.max(0, (sc.end_ms + 180) / 1000),
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.max(0, video.duration - 0.1)
+          : (sc.end_ms + 180) / 1000,
+      );
+      video.currentTime = targetSec;
+    }
+    void video.play().catch(() => undefined);
+  };
+
   return (
     <div className="space-y-6">
       {/* Video Preview nếu đã sẵn sàng */}
       {microContent.videoStatus === "READY" && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h3 className="text-base font-semibold text-slate-900 mb-3">Xem thử Video đã sẵn sàng</h3>
-          <div className="overflow-hidden rounded-lg bg-black aspect-video max-w-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-base font-semibold text-slate-900">Xem thử Video đã sẵn sàng</h3>
+            <a
+              href={`/learn/micro-content/${microContent.id}?sid=${encodeURIComponent(sid)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+            >
+              👁 Mở giao diện học viên ↗
+            </a>
+          </div>
+          <div className="relative overflow-hidden rounded-lg bg-black aspect-video max-w-2xl">
             {microContent.videoSource === "YOUTUBE" && microContent.youtubeEmbedUrl ? (
               <iframe
                 src={microContent.youtubeEmbedUrl}
@@ -835,7 +1074,11 @@ export function VideoPanel({ microContent, sid }: Props) {
               />
             ) : (
               <video
+                ref={previewVideoRef}
                 controls
+                onSeeking={handlePreviewSeeking}
+                onSeeked={handlePreviewSeeked}
+                onTimeUpdate={handlePreviewTimeUpdate}
                 className="w-full h-full"
                 src={`/api/micro-content/${microContent.id}/video?sid=${encodeURIComponent(sid)}`}
               >
@@ -851,7 +1094,107 @@ export function VideoPanel({ microContent, sid }: Props) {
                 Trình duyệt của bạn không hỗ trợ thẻ video.
               </video>
             )}
+
+            {previewCheckpoint?.checkpoint && (
+              <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs">
+                <div className="w-full max-w-md rounded-xl border border-amber-300/60 bg-white p-4 text-slate-900 shadow-2xl space-y-2.5 max-h-full overflow-y-auto">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                      💡 Điểm dừng dự đoán · Cảnh {previewCheckpoint.scene_index + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleResumePreviewCheckpoint(previewCheckpoint)}
+                      className="text-xs font-medium text-slate-400 hover:text-slate-600"
+                    >
+                      Bỏ qua →
+                    </button>
+                  </div>
+                  <p className="text-sm font-semibold leading-snug text-slate-900">
+                    {previewCheckpoint.checkpoint.question}
+                  </p>
+                  <div className="space-y-1.5">
+                    {previewCheckpoint.checkpoint.options.map((opt, optIdx) => {
+                      const answered = previewSelectedOpt !== null;
+                      const isPicked = previewSelectedOpt === optIdx;
+                      const isRight = optIdx === previewCheckpoint.checkpoint!.correct_index;
+                      let btnCls =
+                        "w-full rounded-lg border px-3 py-1.5 text-left text-xs transition ";
+                      if (!answered) {
+                        btnCls +=
+                          "border-slate-200 bg-slate-50 hover:border-amber-400 hover:bg-amber-50 text-slate-800";
+                      } else if (isRight) {
+                        btnCls += "border-emerald-500 bg-emerald-50 font-semibold text-emerald-900";
+                      } else if (isPicked) {
+                        btnCls += "border-amber-400 bg-amber-50 text-amber-900";
+                      } else {
+                        btnCls += "border-slate-200 bg-slate-50/50 text-slate-400";
+                      }
+                      return (
+                        <button
+                          key={optIdx}
+                          type="button"
+                          onClick={() => setPreviewSelectedOpt(optIdx)}
+                          className={btnCls}
+                        >
+                          <span className="font-bold mr-1.5">
+                            {String.fromCharCode(65 + optIdx)}.
+                          </span>
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {previewSelectedOpt !== null && (
+                    <div
+                      className={`rounded-lg p-2 text-xs ${
+                        previewSelectedOpt === previewCheckpoint.checkpoint.correct_index
+                          ? "bg-emerald-50 text-emerald-900 border border-emerald-200"
+                          : "bg-amber-50 text-amber-950 border border-amber-200"
+                      }`}
+                    >
+                      <p className="font-semibold">
+                        {previewSelectedOpt === previewCheckpoint.checkpoint.correct_index
+                          ? "✓ Chính xác!"
+                          : "💡 Chưa đúng như đáp án dự kiến."}
+                      </p>
+                      {previewCheckpoint.checkpoint.explanation && (
+                        <p className="mt-0.5 text-[11px] leading-relaxed">
+                          {previewCheckpoint.checkpoint.explanation}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleResumePreviewCheckpoint(previewCheckpoint)}
+                      className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
+                    >
+                      {previewSelectedOpt !== null ? "Tiếp tục xem →" : "Xem tiếp"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
+          {microContent.videoSource !== "YOUTUBE" && checkpointScenes.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-amber-900">
+                💡 Test nhanh điểm dừng (tua tới 2s trước khi bật):
+              </span>
+              {checkpointScenes.map((sc) => (
+                <button
+                  key={sc.scene_index}
+                  type="button"
+                  onClick={() => handleQuickTestCheckpoint(sc)}
+                  className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  Cảnh {sc.scene_index + 1} ({formatDuration(sc.end_ms)})
+                </button>
+              ))}
+            </div>
+          )}
           {microContent.videoSource === "YOUTUBE" && microContent.youtubeEmbedUrl ? (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
@@ -1406,7 +1749,16 @@ export function VideoPanel({ microContent, sid }: Props) {
                   </p>
                 </div>
                 {script && script.scenes && script.scenes.length > 0 && (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSuggestAllCheckpoints}
+                      disabled={suggestingAllCheckpoints || script.scenes.length < 2}
+                      title="Tự động đề xuất 1–2 điểm dừng dự đoán cho các cảnh giữa bài (không cần render lại MP4)"
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      {suggestingAllCheckpoints ? "Đang gợi ý điểm dừng..." : "✨ AI gợi ý điểm dừng"}
+                    </button>
                     <button
                       type="button"
                       onClick={addScene}
@@ -1531,8 +1883,8 @@ export function VideoPanel({ microContent, sid }: Props) {
                               ),
                             )}
                         </div>
-                        <div className="flex items-center gap-3">
-                          {/* Cho phép chọn giọng riêng cho cảnh này nếu muốn */}
+                        <div className="flex flex-wrap items-center gap-3">
+                          {/* Cho phép chọn giọng & nhịp đọc riêng cho cảnh này nếu muốn */}
                           <div className="flex items-center gap-1.5 text-xs text-slate-600">
                             <span>Giọng cảnh:</span>
                             <select
@@ -1544,6 +1896,18 @@ export function VideoPanel({ microContent, sid }: Props) {
                               {AVAILABLE_VOICES.map((v) => (
                                 <option key={v.id} value={v.id}>
                                   {v.name} ({v.gender})
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              title="Tốc độ giọng đọc riêng cho cảnh"
+                              value={scene.tts_rate || "+0%"}
+                              onChange={(e) => updateScene(idx, { tts_rate: e.target.value })}
+                              className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs focus:border-sky-500 focus:outline-none"
+                            >
+                              {TTS_RATE_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
                                 </option>
                               ))}
                             </select>
@@ -1587,7 +1951,13 @@ export function VideoPanel({ microContent, sid }: Props) {
                                 const patch: Partial<Scene> = { visual_mode: nextMode };
                                 if (nextMode === "MANIM_TEMPLATE" && !scene.manim_template) {
                                   patch.manim_template = "insertion_sort";
-                                  patch.manim_params = { array: [23, 78, 45, 8, 32, 56], pace: 1.0 };
+                                  patch.manim_params = {
+                                    array: [23, 78, 45, 8, 32, 56],
+                                    pace: 1.0,
+                                    theme: "warm",
+                                    fast_forward: true,
+                                    sync_steps: true,
+                                  };
                                 }
                                 if (nextMode === "SLIDE_STATIC") {
                                   closeManimPreview(idx);
@@ -1731,6 +2101,58 @@ export function VideoPanel({ microContent, sid }: Props) {
                                   </option>
                                 ))}
                               </select>
+                            </div>
+                            <div className="md:col-span-3 flex flex-wrap items-center gap-4 pt-1 border-t border-slate-200/80 text-[11px] text-slate-700">
+                              <label className="inline-flex items-center gap-1.5 font-medium">
+                                <span>Bảng màu:</span>
+                                <select
+                                  value={scene.manim_params?.theme || "warm"}
+                                  onChange={(e) =>
+                                    updateScene(idx, {
+                                      manim_params: {
+                                        ...(scene.manim_params || {}),
+                                        theme: e.target.value === "dark" ? "dark" : "warm",
+                                      },
+                                    })
+                                  }
+                                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px]"
+                                >
+                                  <option value="warm">🌞 Nền ấm chữ to (Khuyên dùng)</option>
+                                  <option value="dark">🌙 Nền tối</option>
+                                </select>
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={scene.manim_params?.fast_forward !== false}
+                                  onChange={(e) =>
+                                    updateScene(idx, {
+                                      manim_params: {
+                                        ...(scene.manim_params || {}),
+                                        fast_forward: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="rounded border-slate-300 text-indigo-600"
+                                />
+                                <span>Nhịp có điểm nhấn & tua nhanh bước lặp</span>
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={scene.manim_params?.sync_steps !== false}
+                                  onChange={(e) =>
+                                    updateScene(idx, {
+                                      manim_params: {
+                                        ...(scene.manim_params || {}),
+                                        sync_steps: e.target.checked,
+                                      },
+                                    })
+                                  }
+                                  className="rounded border-slate-300 text-indigo-600"
+                                />
+                                <span>Đồng bộ lời–hình theo từng bước</span>
+                              </label>
                             </div>
                           </div>
                         )}
@@ -1902,6 +2324,144 @@ export function VideoPanel({ microContent, sid }: Props) {
                           className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-sky-500 focus:outline-none font-sans"
                         />
                       </div>
+
+                      {/* Điểm dừng dự đoán (In-Video Checkpoint) */}
+                      {(() => {
+                        const cp = scene.checkpoint;
+                        const stat = microContent.checkpointStats?.find((s) => s.sceneIndex === idx);
+                        return (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2 text-xs font-semibold text-amber-950 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(cp)}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      updateScene(idx, {
+                                        checkpoint: {
+                                          question: "Theo bạn, bước tiếp theo sẽ cho kết quả nào?",
+                                          options: ["Phương án A", "Phương án B", "Phương án C"],
+                                          correct_index: 0,
+                                          explanation: "",
+                                        },
+                                      });
+                                    } else {
+                                      updateScene(idx, { checkpoint: undefined });
+                                    }
+                                  }}
+                                  className="rounded border-amber-400 text-amber-600"
+                                />
+                                <span>💡 Điểm dừng dự đoán cuối cảnh (In-Video Checkpoint)</span>
+                              </label>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {stat && stat.totalResponses > 0 && (
+                                  <span className="rounded bg-white border border-amber-300 px-2 py-0.5 text-[11px] font-medium text-amber-900">
+                                    Sinh viên đoán đúng lần đầu: {stat.correctRate}% ({stat.correctCount}/{stat.totalResponses})
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleSuggestSceneCheckpoint(idx)}
+                                  disabled={Boolean(suggestingSceneCheckpoint[idx])}
+                                  className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                                >
+                                  {suggestingSceneCheckpoint[idx] ? "Đang tạo..." : "✨ AI gợi ý"}
+                                </button>
+                              </div>
+                            </div>
+
+                            {cp && (
+                              <div className="space-y-2 pt-1">
+                                <input
+                                  type="text"
+                                  value={cp.question}
+                                  onChange={(e) =>
+                                    updateScene(idx, { checkpoint: { ...cp, question: e.target.value } })
+                                  }
+                                  placeholder="Câu hỏi dự đoán ngắn hiện khi video tự dừng cuối cảnh..."
+                                  className="w-full rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                                />
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {cp.options.map((opt, optIdx) => (
+                                    <div key={optIdx} className="flex items-center gap-1.5">
+                                      <input
+                                        type="radio"
+                                        name={`cp-correct-${idx}`}
+                                        checked={cp.correct_index === optIdx}
+                                        onChange={() =>
+                                          updateScene(idx, { checkpoint: { ...cp, correct_index: optIdx } })
+                                        }
+                                        title="Đánh dấu đáp án đúng"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={opt}
+                                        onChange={(e) => {
+                                          const nextOpts = [...cp.options];
+                                          nextOpts[optIdx] = e.target.value;
+                                          updateScene(idx, { checkpoint: { ...cp, options: nextOpts } });
+                                        }}
+                                        placeholder={`Phương án ${String.fromCharCode(65 + optIdx)}`}
+                                        className="flex-1 rounded border border-amber-200 bg-white px-2 py-1 text-xs focus:border-amber-500 focus:outline-none"
+                                      />
+                                      {cp.options.length > 2 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextOpts = cp.options.filter((_, k) => k !== optIdx);
+                                            const nextCorrect = Math.min(cp.correct_index, nextOpts.length - 1);
+                                            updateScene(idx, {
+                                              checkpoint: {
+                                                ...cp,
+                                                options: nextOpts,
+                                                correct_index: nextCorrect,
+                                              },
+                                            });
+                                          }}
+                                          className="text-[11px] text-rose-500 hover:text-rose-700 px-1"
+                                          title="Xóa phương án"
+                                        >
+                                          ×
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {cp.options.length < 4 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateScene(idx, {
+                                          checkpoint: {
+                                            ...cp,
+                                            options: [...cp.options, `Phương án ${String.fromCharCode(65 + cp.options.length)}`],
+                                          },
+                                        })
+                                      }
+                                      className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                                    >
+                                      + Thêm phương án
+                                    </button>
+                                  )}
+                                  <input
+                                    type="text"
+                                    value={cp.explanation || ""}
+                                    onChange={(e) =>
+                                      updateScene(idx, {
+                                        checkpoint: { ...cp, explanation: e.target.value },
+                                      })
+                                    }
+                                    placeholder="Giải thích ngắn hiện sau khi sinh viên chọn (tùy chọn)..."
+                                    className="flex-1 rounded border border-amber-200 bg-white px-2.5 py-1 text-xs focus:border-amber-500 focus:outline-none"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                   })}

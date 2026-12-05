@@ -538,6 +538,10 @@ export const coreApi = {
     const { id, rest } = splitId(body, "microContentId");
     return postCore<TResponse>(`/api/micro-content/${enc(id)}/progress`, claims, rest);
   },
+  recordMicroContentCheckpoint: <TResponse = unknown>(body: unknown, claims: BffClaims) => {
+    const { id, rest } = splitId(body, "microContentId");
+    return postCore<TResponse>(`/api/micro-content/${enc(id)}/checkpoint`, claims, rest);
+  },
   submitMicroContent: <TResponse = unknown>(body: unknown, claims: BffClaims) => {
     const { id, rest } = splitId(body, "microContentId");
     return postCore<TResponse>(`/api/micro-content/${enc(id)}/submit`, claims, rest);
