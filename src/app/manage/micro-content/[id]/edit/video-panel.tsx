@@ -72,6 +72,15 @@ interface SceneCheck {
 }
 
 type SceneVisualMode = "SLIDE_STATIC" | "MANIM_AUTO" | "MANIM_TEMPLATE" | "MANIM_CUSTOM";
+type SceneRole = "hook" | "predict" | "reveal" | "explain" | "recap";
+
+const SCENE_ROLE_OPTIONS: Array<{ value: SceneRole; label: string; badgeCls: string }> = [
+  { value: "hook", label: "Mở vấn đề (Hook)", badgeCls: "bg-sky-50 border-sky-200 text-sky-700" },
+  { value: "predict", label: "Dự đoán (Predict)", badgeCls: "bg-amber-50 border-amber-300 text-amber-800" },
+  { value: "reveal", label: "Trực quan (Reveal)", badgeCls: "bg-indigo-50 border-indigo-200 text-indigo-700" },
+  { value: "explain", label: "Giải thích (Explain)", badgeCls: "bg-emerald-50 border-emerald-200 text-emerald-700" },
+  { value: "recap", label: "Chốt ý (Recap)", badgeCls: "bg-purple-50 border-purple-200 text-purple-700" },
+];
 
 const MANIM_TEMPLATE_OPTIONS = [
   { id: "insertion_sort", label: "Straight Insertion Sort (Chèn trực tiếp — Full)", defaultArray: "23, 78, 45, 8, 32, 56" },
@@ -79,6 +88,8 @@ const MANIM_TEMPLATE_OPTIONS = [
   { id: "selection_sort", label: "Selection Sort (Chọn trực tiếp — Full)", defaultArray: "29, 10, 14, 37, 13, 8" },
   { id: "bubble_sort", label: "Bubble Sort (Nổi bọt — Full)", defaultArray: "52, 18, 41, 9, 33, 24" },
   { id: "quicksort", label: "QuickSort — Lomuto Partition (Full)", defaultArray: "38, 12, 45, 7, 29, 21" },
+  { id: "reservoir_sampling", label: "Reservoir Sampling — Luồng & Hộp (Big Data)", defaultArray: "" },
+  { id: "mapreduce_flow", label: "MapReduce — Dữ liệu qua Map → Shuffle → Reduce (Big Data)", defaultArray: "" },
 ];
 
 const MANIM_PACE_OPTIONS = [
@@ -108,6 +119,7 @@ interface SceneCheckpoint {
 }
 
 interface Scene {
+  role?: SceneRole;
   title: string;
   bullets: string[];
   narration: string;
@@ -121,6 +133,8 @@ interface Scene {
   manim_template?: string;
   manim_params?: {
     array?: number[];
+    k?: number;
+    lines?: string[];
     title?: string;
     pace?: number;
     theme?: "warm" | "dark";
@@ -1831,6 +1845,26 @@ export function VideoPanel({ microContent, sid }: Props) {
                           <span className="text-xs font-bold text-sky-600 uppercase">
                             Cảnh {idx + 1}
                           </span>
+                          <select
+                            title="Vai trò sư phạm của cảnh"
+                            value={scene.role || ""}
+                            onChange={(e) =>
+                              updateScene(idx, {
+                                role: (e.target.value || undefined) as SceneRole | undefined,
+                              })
+                            }
+                            className={`rounded border px-2 py-0.5 text-[11px] font-medium focus:outline-none ${
+                              SCENE_ROLE_OPTIONS.find((r) => r.value === scene.role)?.badgeCls ||
+                              "border-slate-200 bg-slate-50 text-slate-600"
+                            }`}
+                          >
+                            <option value="">Vai trò: Mặc định</option>
+                            {SCENE_ROLE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
                           {isVerified && (
                             <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
                               ✓ Bám nguồn
@@ -2027,12 +2061,35 @@ export function VideoPanel({ microContent, sid }: Props) {
                               <select
                                 value={scene.manim_template || "insertion_sort"}
                                 onChange={(e) => {
-                                  const tpl = MANIM_TEMPLATE_OPTIONS.find((t) => t.id === e.target.value);
-                                  const defaultStr = tpl ? tpl.defaultArray : "23, 78, 45, 8, 32, 56";
+                                  const nextId = e.target.value;
+                                  const tpl = MANIM_TEMPLATE_OPTIONS.find((t) => t.id === nextId);
+                                  if (nextId === "reservoir_sampling") {
+                                    updateScene(idx, {
+                                      manim_template: nextId,
+                                      manim_params: {
+                                        ...(scene.manim_params || {}),
+                                        k: scene.manim_params?.k ?? 5,
+                                        pace: scene.manim_params?.pace ?? 1.0,
+                                      },
+                                    });
+                                    return;
+                                  }
+                                  if (nextId === "mapreduce_flow") {
+                                    updateScene(idx, {
+                                      manim_template: nextId,
+                                      manim_params: {
+                                        ...(scene.manim_params || {}),
+                                        lines: scene.manim_params?.lines ?? ["spark data", "spark stream"],
+                                        pace: scene.manim_params?.pace ?? 1.0,
+                                      },
+                                    });
+                                    return;
+                                  }
+                                  const defaultStr = tpl?.defaultArray || "23, 78, 45, 8, 32, 56";
                                   const parsedArr = parseArrayText(defaultStr) || [23, 78, 45, 8, 32, 56];
                                   setArrayDrafts((prev) => ({ ...prev, [idx]: defaultStr }));
                                   updateScene(idx, {
-                                    manim_template: e.target.value,
+                                    manim_template: nextId,
                                     manim_params: {
                                       ...(scene.manim_params || {}),
                                       array: parsedArr,
@@ -2049,35 +2106,84 @@ export function VideoPanel({ microContent, sid }: Props) {
                                 ))}
                               </select>
                             </div>
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                Mảng dữ liệu đầu vào (3–8 số nguyên)
-                              </label>
-                              <input
-                                type="text"
-                                value={
-                                  arrayDrafts[idx] !== undefined
-                                    ? arrayDrafts[idx]
-                                    : (scene.manim_params?.array || [23, 78, 45, 8, 32, 56]).join(", ")
-                                }
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setArrayDrafts((prev) => ({ ...prev, [idx]: val }));
-                                  const parsed = parseArrayText(val);
-                                  if (parsed) {
+                            {scene.manim_template === "reservoir_sampling" ? (
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Kích thước hộp mẫu k (3–6 ô)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={3}
+                                  max={6}
+                                  value={scene.manim_params?.k ?? 5}
+                                  onChange={(e) => {
+                                    const val = Math.min(6, Math.max(3, parseInt(e.target.value, 10) || 5));
                                     updateScene(idx, {
                                       manim_params: {
                                         ...(scene.manim_params || {}),
-                                        array: parsed,
-                                        pace: scene.manim_params?.pace ?? 1.0,
+                                        k: val,
                                       },
                                     });
+                                  }}
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                            ) : scene.manim_template === "mapreduce_flow" ? (
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Dòng dữ liệu đầu vào (phân tách bằng dấu phẩy)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={(scene.manim_params?.lines || ["spark data", "spark stream"]).join(", ")}
+                                  onChange={(e) => {
+                                    const lines = e.target.value
+                                      .split(",")
+                                      .map((s) => s.trim())
+                                      .filter(Boolean)
+                                      .slice(0, 3);
+                                    updateScene(idx, {
+                                      manim_params: {
+                                        ...(scene.manim_params || {}),
+                                        lines: lines.length >= 2 ? lines : ["spark data", "spark stream"],
+                                      },
+                                    });
+                                  }}
+                                  placeholder="spark data, spark stream"
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                            ) : (
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                  Mảng dữ liệu đầu vào (3–8 số nguyên)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={
+                                    arrayDrafts[idx] !== undefined
+                                      ? arrayDrafts[idx]
+                                      : (scene.manim_params?.array || [23, 78, 45, 8, 32, 56]).join(", ")
                                   }
-                                }}
-                                placeholder="Ví dụ: 38, 27, 43, 3, 9, 82"
-                                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono focus:border-indigo-500 focus:outline-none"
-                              />
-                            </div>
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setArrayDrafts((prev) => ({ ...prev, [idx]: val }));
+                                    const parsed = parseArrayText(val);
+                                    if (parsed) {
+                                      updateScene(idx, {
+                                        manim_params: {
+                                          ...(scene.manim_params || {}),
+                                          array: parsed,
+                                          pace: scene.manim_params?.pace ?? 1.0,
+                                        },
+                                      });
+                                    }
+                                  }}
+                                  placeholder="Ví dụ: 38, 27, 43, 3, 9, 82"
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                            )}
                             <div>
                               <label className="block text-[11px] font-medium text-slate-600 mb-1">
                                 Tốc độ hoạt họa
