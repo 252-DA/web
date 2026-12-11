@@ -169,7 +169,11 @@ export function MicroContentPlayer({
         );
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.checkpointResponses) && data.checkpointResponses.length > 0) {
+          if (
+            !sid.startsWith("survey-") &&
+            Array.isArray(data.checkpointResponses) &&
+            data.checkpointResponses.length > 0
+          ) {
             setAnsweredCheckpoints((prev) => {
               const next = { ...prev };
               for (const row of data.checkpointResponses) {
@@ -356,25 +360,66 @@ export function MicroContentPlayer({
     }
   };
 
+  const exitVideoFullscreen = (video: HTMLVideoElement | null) => {
+    if (typeof document !== "undefined" && document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else if (video) {
+      const webkitVideo = video as HTMLVideoElement & { webkitExitFullscreen?: () => void };
+      webkitVideo.webkitExitFullscreen?.();
+    }
+  };
+
+  const openCheckpointPrompt = (scene: SceneTimelineItem) => {
+    const video = videoRef.current;
+    if (video) {
+      video.pause();
+      exitVideoFullscreen(video);
+      const targetSec = Math.min(
+        Math.max(0, (scene.end_ms - 100) / 1000),
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.max(0, video.duration - 0.1)
+          : (scene.end_ms - 100) / 1000,
+      );
+      if (Math.abs(video.currentTime - targetSec) > 0.25) {
+        video.currentTime = targetSec;
+      }
+      setCurrentMs(Math.round(targetSec * 1000));
+    }
+    dismissedCheckpointsRef.current.delete(scene.scene_index);
+    setActiveCheckpoint(scene);
+  };
+
   const handleTimeUpdate = () => {
     const video = videoRef.current;
     if (!video || video.paused || video.ended) return;
 
+    if (!video.seeking) {
+      isSeekingRef.current = false;
+    }
+
     const positionMs = Math.round(video.currentTime * 1000);
+    const prevPosMs = lastFramePosMsRef.current;
     setCurrentMs(positionMs);
     accumulateFrameDelta(positionMs);
 
     // Dừng đúng điểm kết thúc cảnh có checkpoint để người học dự đoán trước khi xem tiếp
-    if (!isSeekingRef.current && !activeCheckpoint) {
-      const hit = sceneTimeline.find(
-        (sc) =>
-          sc.checkpoint &&
-          !dismissedCheckpointsRef.current.has(sc.scene_index) &&
+    if (!video.seeking && !activeCheckpoint) {
+      const hit = sceneTimeline.find((sc) => {
+        if (!sc.checkpoint || dismissedCheckpointsRef.current.has(sc.scene_index)) {
+          return false;
+        }
+        const crossedBoundary =
+          prevPosMs !== null &&
+          prevPosMs < sc.end_ms - 100 &&
+          positionMs >= sc.end_ms - 350;
+        const withinWindow =
           positionMs >= Math.max(400, sc.end_ms - 350) &&
-          positionMs <= sc.end_ms + 900,
-      );
+          positionMs <= sc.end_ms + 1800;
+        return crossedBoundary || withinWindow;
+      });
       if (hit) {
         video.pause();
+        exitVideoFullscreen(video);
         flushPlayedProgress(positionMs, Date.now());
         setActiveCheckpoint(hit);
         return;
@@ -445,9 +490,19 @@ export function MicroContentPlayer({
     if (playedAccMsRef.current > 0) {
       flushPlayedProgress(prevPosMs, Date.now());
     }
-    isSeekingRef.current = true;
-    lastFramePosMsRef.current = null;
-    video.currentTime = Math.max(0, startMs / 1000);
+    for (const sc of sceneTimeline) {
+      if (sc.checkpoint && sc.end_ms > startMs + 500) {
+        dismissedCheckpointsRef.current.delete(sc.scene_index);
+      }
+    }
+    if (Math.abs(video.currentTime - startMs / 1000) > 0.05) {
+      isSeekingRef.current = true;
+      lastFramePosMsRef.current = null;
+      video.currentTime = Math.max(0, startMs / 1000);
+    } else {
+      isSeekingRef.current = false;
+      lastFramePosMsRef.current = startMs;
+    }
     setCurrentMs(startMs);
     void video.play().catch(() => undefined);
   };
@@ -458,6 +513,7 @@ export function MicroContentPlayer({
   }, [sendProgress]);
 
   const sortedTimeline = [...sceneTimeline].sort((a, b) => a.start_ms - b.start_ms);
+  const checkpointScenes = sortedTimeline.filter((s) => Boolean(s.checkpoint));
 
   return (
     <div className="space-y-3">
@@ -631,6 +687,26 @@ export function MicroContentPlayer({
 
       {(sortedTimeline.length > 0 || transcriptText) && (
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+          {checkpointScenes.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+              <span>
+                💡 Video này có <strong>{checkpointScenes.length} điểm dừng dự đoán tương tác</strong>{" "}
+                (tự động dừng tại{" "}
+                <strong className="font-mono">
+                  {checkpointScenes.map((cp) => formatTimestamp(cp.end_ms)).join(", ")}
+                </strong>
+                ).
+              </span>
+              <button
+                type="button"
+                onClick={() => openCheckpointPrompt(checkpointScenes[0])}
+                className="rounded-md bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700 transition"
+              >
+                Mở câu hỏi điểm dừng
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               {sortedTimeline.length > 0 ? "Các cảnh trong video" : "Nội dung lời giảng"}

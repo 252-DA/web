@@ -33,6 +33,7 @@ const nextConfig: NextConfig = {
   allowedDevOrigins: [
     "100.99.64.65",
     "canxphung.tail7a3c8b.ts.net",
+    "*.trycloudflare.com",
     ...[toolHost()].filter((host): host is string => Boolean(host) && host !== "localhost"),
   ],
   // Allow server-side connections to Docker services
