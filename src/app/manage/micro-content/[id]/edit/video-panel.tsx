@@ -421,8 +421,8 @@ export function VideoPanel({ microContent, sid }: Props) {
           title: scene.title || `Cảnh ${idx + 1}`,
           bullets: scene.bullets || [],
           narration: scene.narration || "",
-          manim_template: scene.manim_template || "insertion_sort",
-          manim_params: effectiveParams,
+          manim_template: visualMode === "MANIM_TEMPLATE" ? scene.manim_template || "insertion_sort" : undefined,
+          manim_params: visualMode === "MANIM_TEMPLATE" ? effectiveParams : undefined,
           manim_source_code: forceRegenerate ? undefined : scene.manim_source_code || undefined,
           target_duration_seconds: 22,
           no_cache: forceRegenerate,
@@ -1992,6 +1992,11 @@ export function VideoPanel({ microContent, sid }: Props) {
                                     fast_forward: true,
                                     sync_steps: true,
                                   };
+                                }
+                                if (nextMode === "MANIM_AUTO") {
+                                  patch.manim_template = undefined;
+                                  patch.manim_source_code = undefined;
+                                  closeManimPreview(idx);
                                 }
                                 if (nextMode === "SLIDE_STATIC") {
                                   closeManimPreview(idx);
