@@ -1337,7 +1337,10 @@ export function VideoPanel({ microContent, sid }: Props) {
                   FLAGGED
                 </span>
               )}
-            {microContent.videoError}
+            {microContent.videoStatus === "READY" &&
+            microContent.videoError.startsWith("FLAGGED")
+              ? microContent.videoError.replace(/^FLAGGED\s*/i, "")
+              : microContent.videoError}
           </div>
         )}
       </div>
