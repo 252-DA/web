@@ -142,6 +142,7 @@ interface Scene {
     sync_steps?: boolean;
   };
   manim_source_code?: string;
+  manim_source_hash?: string;
   manim_attempts?: number;
   manim_error?: string | null;
   fallback_used?: boolean;
@@ -159,6 +160,28 @@ interface Script {
   topic?: string;
   voice?: string;
   scenes: Scene[];
+}
+
+function computeSceneContentHash(
+  lessonTopic: string,
+  scene: Pick<Scene, "title" | "bullets" | "narration" | "voice">,
+  fallbackVoice: string,
+): string {
+  const voiceRaw = (scene.voice || fallbackVoice || "vi").toLowerCase();
+  const voiceLang = voiceRaw.startsWith("en") ? "en" : "vi";
+  const payload = JSON.stringify({
+    lesson_topic: lessonTopic.trim(),
+    title: (scene.title || "").trim(),
+    bullets: (scene.bullets || []).map((b) => String(b).trim()),
+    narration: (scene.narration || "").trim(),
+    lang: voiceLang,
+  });
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 interface Props {
@@ -258,6 +281,17 @@ export function VideoPanel({ microContent, sid }: Props) {
   const [manimPreviews, setManimPreviews] = useState<Record<number, ManimPreviewState>>({});
   const [arrayDrafts, setArrayDrafts] = useState<Record<number, string>>({});
   const manimPreviewUrlsRef = useRef<Record<number, string>>({});
+  const [initialManimHashes] = useState<Record<number, string>>(() => {
+    const out: Record<number, string> = {};
+    const initTopic = (microContent.title || microContent.aiScript?.topic || "").trim();
+    const initVoice = microContent.aiScript?.voice || "vi-VN-HoaiMyNeural";
+    (microContent.aiScript?.scenes || []).forEach((s, idx) => {
+      if (s.manim_source_code && !s.manim_source_hash) {
+        out[idx] = computeSceneContentHash(initTopic, s, initVoice);
+      }
+    });
+    return out;
+  });
 
   type PreviewTimelineItem = {
     scene_index: number;
@@ -413,11 +447,13 @@ export function VideoPanel({ microContent, sid }: Props) {
     }));
 
     try {
+      const lessonTopic = (microContent.title || script?.topic || "").trim();
       const res = await fetch(`/api/videos/manim-preview?sid=${encodeURIComponent(sid)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           visual_mode: visualMode,
+          lesson_topic: lessonTopic || undefined,
           title: scene.title || `Cảnh ${idx + 1}`,
           bullets: scene.bullets || [],
           narration: scene.narration || "",
@@ -477,7 +513,11 @@ export function VideoPanel({ microContent, sid }: Props) {
 
       // Khóa đúng mã nguồn Manim AI đã xem trước vào cảnh để khi dựng video render đúng bản này ở 720p25
       if (visualMode === "MANIM_AUTO" && typeof data.source_code === "string" && data.source_code.trim()) {
-        updateScene(idx, { manim_source_code: data.source_code });
+        const contentHash = computeSceneContentHash(lessonTopic, scene, selectedVoice);
+        updateScene(idx, {
+          manim_source_code: data.source_code,
+          manim_source_hash: contentHash,
+        });
       }
     } catch (err) {
       setManimPreviews((prev) => ({
@@ -784,6 +824,7 @@ export function VideoPanel({ microContent, sid }: Props) {
     try {
       const scriptToSave = {
         ...script,
+        topic: script.topic || microContent.title,
         voice: selectedVoice,
       };
 
@@ -929,7 +970,11 @@ export function VideoPanel({ microContent, sid }: Props) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "save_script",
-              script: { ...script, voice: selectedVoice },
+              script: {
+                ...script,
+                topic: script.topic || microContent.title,
+                voice: selectedVoice,
+              },
             }),
           },
         );
@@ -2007,6 +2052,7 @@ export function VideoPanel({ microContent, sid }: Props) {
                                 if (nextMode === "MANIM_AUTO") {
                                   patch.manim_template = undefined;
                                   patch.manim_source_code = undefined;
+                                  patch.manim_source_hash = undefined;
                                   closeManimPreview(idx);
                                 }
                                 if (nextMode === "SLIDE_STATIC") {
@@ -2050,21 +2096,42 @@ export function VideoPanel({ microContent, sid }: Props) {
                             <p className="text-[11px] text-indigo-700">
                               AI (Coder ↔ Error Fixer, tối đa 3 vòng) sẽ tự động lập trình hoạt họa Manim khớp với lời giảng của cảnh này. Bạn có thể bấm <strong>Xem trước cảnh Manim</strong> để kiểm tra trước khi dựng cả bài học.
                             </p>
-                            {scene.manim_source_code && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
-                                <span>
-                                  ✓ Đã khóa mã nguồn từ bản xem trước — khi dựng video sẽ render đúng hoạt họa này ở 720p25.
-                                </span>
-                                <button
-                                  type="button"
-                                  disabled={Boolean(manimPreviews[idx]?.loading)}
-                                  onClick={() => handlePreviewManimScene(idx, scene, { forceRegenerate: true })}
-                                  className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                            {scene.manim_source_code && (() => {
+                              const savedHash = scene.manim_source_hash || initialManimHashes[idx];
+                              const currentHash = computeSceneContentHash(
+                                (microContent.title || script?.topic || "").trim(),
+                                scene,
+                                selectedVoice,
+                              );
+                              const isCodeOutdated = Boolean(savedHash && savedHash !== currentHash);
+                              return (
+                                <div
+                                  className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px] ${
+                                    isCodeOutdated
+                                      ? "border-amber-300 bg-amber-50 text-amber-900"
+                                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                  }`}
                                 >
-                                  ↻ Sinh lại bản AI mới
-                                </button>
-                              </div>
-                            )}
+                                  <span>
+                                    {isCodeOutdated
+                                      ? "Nội dung cảnh đã thay đổi — bấm ↻ Sinh lại bản AI mới để đồng bộ"
+                                      : "✓ Đã khóa mã nguồn từ bản xem trước — khi dựng video sẽ render đúng hoạt họa này ở 720p25."}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(manimPreviews[idx]?.loading)}
+                                    onClick={() => handlePreviewManimScene(idx, scene, { forceRegenerate: true })}
+                                    className={`rounded border bg-white px-2 py-0.5 font-semibold disabled:opacity-60 ${
+                                      isCodeOutdated
+                                        ? "border-amber-400 text-amber-900 hover:bg-amber-100"
+                                        : "border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+                                    }`}
+                                  >
+                                    ↻ Sinh lại bản AI mới
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         )}
 

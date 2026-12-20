@@ -26,6 +26,7 @@ export async function POST(request: NextRequest) {
     const payload = JSON.stringify({
       course_id: manage.active.session.courseId,
       visual_mode: body.visual_mode || "MANIM_TEMPLATE",
+      lesson_topic: body.lesson_topic || undefined,
       title: body.title || "",
       bullets: Array.isArray(body.bullets) ? body.bullets : [],
       narration: body.narration || "",
