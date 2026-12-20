@@ -425,6 +425,7 @@ export function VideoPanel({ microContent, sid }: Props) {
           manim_params: visualMode === "MANIM_TEMPLATE" ? effectiveParams : undefined,
           manim_source_code: forceRegenerate ? undefined : scene.manim_source_code || undefined,
           target_duration_seconds: 22,
+          voice: scene.voice || selectedVoice,
           no_cache: forceRegenerate,
         }),
       });
@@ -842,6 +843,7 @@ export function VideoPanel({ microContent, sid }: Props) {
           mode: "script",
           topic: microContent.title,
           max_checkpoints: 2,
+          voice: selectedVoice,
           scenes: preparedScenes,
         }),
       });
@@ -896,6 +898,7 @@ export function VideoPanel({ microContent, sid }: Props) {
           mode: "scene",
           topic: microContent.title,
           scene_index: idx,
+          voice: prepared.voice || selectedVoice,
           scene: prepared,
         }),
       });
@@ -1478,6 +1481,14 @@ export function VideoPanel({ microContent, sid }: Props) {
                     </div>
                   );
                 })}
+              </div>
+
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 leading-relaxed">
+                Ngôn ngữ đầu ra theo giọng đọc đang chọn:{" "}
+                <span className="font-semibold text-slate-900">
+                  {selectedVoice.toLowerCase().startsWith("en") ? "English (Tiếng Anh)" : "Tiếng Việt"}
+                </span>
+                . Khi đổi ngôn ngữ giọng đọc, hãy bấm tạo lại kịch bản và xem trước lại cảnh Manim để đồng bộ hoàn toàn.
               </div>
 
               {/* Thanh điều khiển phát âm thanh trực quan */}

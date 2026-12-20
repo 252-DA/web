@@ -33,6 +33,8 @@ export async function POST(request: NextRequest) {
       manim_params: body.manim_params || undefined,
       manim_source_code: body.manim_source_code || undefined,
       target_duration_seconds: body.target_duration_seconds || undefined,
+      voice: body.voice || undefined,
+      language: body.language || undefined,
       no_cache: Boolean(body.no_cache),
     });
 
